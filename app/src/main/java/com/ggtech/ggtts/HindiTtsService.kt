@@ -114,24 +114,12 @@ class HindiTtsService : TextToSpeechService() {
 
             for (sentence in sentences) {
                 if (isStopped) break
-                var streamedInCallback = false
                 val audio = engine.generateWithConfigAndCallback(
                     text = sentence,
                     config = genConfig,
-                    callback = { samples ->
-                        if (isStopped) {
-                            0
-                        } else {
-                            if (samples.isNotEmpty()) {
-                                streamedInCallback = true
-                                val ok = writeSamples(samples, callback)
-                                if (!ok) return@generateWithConfigAndCallback 0
-                            }
-                            if (isStopped) 0 else 1
-                        }
-                    }
+                    callback = { if (isStopped) 0 else 1 }
                 )
-                if (!streamedInCallback && !isStopped && audio.samples.isNotEmpty()) {
+                if (!isStopped && audio.samples.isNotEmpty()) {
                     writeSamples(audio.samples, callback)
                 }
             }
