@@ -14,7 +14,7 @@ class GetSampleTextActivity : Activity() {
                 "नमस्ते, यह ऑफलाइन हिंदी टेक्स्ट टू स्पीच का एक उदाहरण है।"
             )
         }
-        setResult(TextToSpeech.Engine.LANG_AVAILABLE, resultIntent)
+        setResult(TextToSpeech.LANG_AVAILABLE, resultIntent)
         finish()
     }
 }
