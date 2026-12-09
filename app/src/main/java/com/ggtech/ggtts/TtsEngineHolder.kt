@@ -5,108 +5,69 @@ import android.content.res.AssetManager
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig
 import java.io.File
 import java.io.FileOutputStream
 
 object TtsEngineHolder {
     @Volatile
     private var tts: OfflineTts? = null
-
-    @Volatile
-    private var loadedModelId: String? = null
-
     private val lock = Any()
 
-    fun invalidate() {
-        synchronized(lock) {
-            try {
-                tts?.release()
-            } catch (_: Throwable) {
-            }
-            tts = null
-            loadedModelId = null
-        }
-    }
-
     fun getInstance(context: Context): OfflineTts {
-        val appCtx = context.applicationContext
-        val targetId = VoiceModelManager.getSelectedModelId(appCtx)
-
-        val current = tts
-        if (current != null && loadedModelId == targetId) {
-            return current
-        }
-
+        tts?.let { return it }
         synchronized(lock) {
-            val wantedId = VoiceModelManager.getSelectedModelId(appCtx)
-            val existing = tts
-            if (existing != null && loadedModelId == wantedId) {
-                return existing
-            }
+            tts?.let { return it }
+            val appCtx = context.applicationContext
+            val modelDir = ensureModelCopied(appCtx)
 
-            try {
-                existing?.release()
-            } catch (_: Throwable) {
-            }
-            tts = null
-            loadedModelId = null
+            val durationPredictor = findFile(modelDir, "duration_predictor", ".onnx")
+            val textEncoder = findFile(modelDir, "text_encoder", ".onnx")
+            val vectorEstimator = findFile(modelDir, "vector_estimator", ".onnx")
+            val vocoder = findFile(modelDir, "vocoder", ".onnx")
+            val ttsJson = File(modelDir, "tts.json")
+            val unicodeIndexer = File(modelDir, "unicode_indexer.bin")
+            val voiceStyle = File(modelDir, "voice.bin")
 
-            val defaultModel = VoiceModelManager.getModelById("priyamvada")
-            val defaultDir = ensureBundledModelCopied(appCtx, defaultModel)
-
-            val wantedModel = VoiceModelManager.getModelById(wantedId)
-            val activeModel: VoiceModel
-            val activeDir: File
-
-            if (wantedModel.id == defaultModel.id) {
-                activeModel = defaultModel
-                activeDir = defaultDir
-            } else if (VoiceModelManager.isDownloadedOnDisk(appCtx, wantedModel)) {
-                activeModel = wantedModel
-                activeDir = VoiceModelManager.getModelDir(appCtx, wantedModel)
-            } else {
-                activeModel = defaultModel
-                activeDir = defaultDir
-            }
-
-            val onnxFile = activeDir.listFiles()?.firstOrNull { it.name.endsWith(".onnx") }
-                ?: throw IllegalStateException("No .onnx file found for ${activeModel.id}")
-            val tokensFile = File(activeDir, "tokens.txt")
-
-            val modelEspeakDir = File(activeDir, "espeak-ng-data")
-            val dataDir = if (File(modelEspeakDir, "hi_dict").exists()) {
-                modelEspeakDir
-            } else {
-                File(defaultDir, "espeak-ng-data")
-            }
-
-            val vitsConfig = OfflineTtsVitsModelConfig(
-                model = onnxFile.absolutePath,
-                tokens = tokensFile.absolutePath,
-                dataDir = dataDir.absolutePath
+            val supertonicConfig = OfflineTtsSupertonicModelConfig(
+                durationPredictor = durationPredictor.absolutePath,
+                textEncoder = textEncoder.absolutePath,
+                vectorEstimator = vectorEstimator.absolutePath,
+                vocoder = vocoder.absolutePath,
+                ttsJson = ttsJson.absolutePath,
+                unicodeIndexer = unicodeIndexer.absolutePath,
+                voiceStyle = voiceStyle.absolutePath
             )
+
             val modelConfig = OfflineTtsModelConfig(
-                vits = vitsConfig,
+                supertonic = supertonicConfig,
                 numThreads = 2,
                 debug = false,
                 provider = "cpu"
             )
+
             val config = OfflineTtsConfig(model = modelConfig)
             val instance = OfflineTts(assetManager = null, config = config)
             tts = instance
-            loadedModelId = activeModel.id
             return instance
         }
     }
 
-    private fun ensureBundledModelCopied(context: Context, model: VoiceModel): File {
-        val modelDir = VoiceModelManager.getModelDir(context, model)
-        val hiDict = File(File(modelDir, "espeak-ng-data"), "hi_dict")
-        val hasOnnx = modelDir.listFiles()?.any { it.name.endsWith(".onnx") } == true
-        if (!hiDict.exists() || !hasOnnx) {
+    private fun findFile(dir: File, prefix: String, suffix: String): File {
+        return dir.listFiles()?.firstOrNull {
+            it.name.startsWith(prefix) && it.name.endsWith(suffix)
+        } ?: throw IllegalStateException("Missing model file $prefix*$suffix in ${dir.absolutePath}")
+    }
+
+    private fun ensureModelCopied(context: Context): File {
+        val modelDir = File(context.filesDir, "supertonic_model_v1")
+        val marker = File(modelDir, ".ready_v1")
+        val hasJson = File(modelDir, "tts.json").exists()
+        val hasVoice = File(modelDir, "voice.bin").exists()
+        if (!marker.exists() || !hasJson || !hasVoice) {
             modelDir.deleteRecursively()
-            copyAssetsRecursive(context.assets, "hindi_model", modelDir)
+            copyAssetsRecursive(context.assets, "supertonic_model", modelDir)
+            marker.writeText("ok")
         }
         return modelDir
     }

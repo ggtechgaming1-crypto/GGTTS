@@ -19,13 +19,13 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Download Sherpa-ONNX AAR (with espeak-ng frontend)
+      - name: Download Latest Sherpa-ONNX AAR (with Supertonic support)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p app/libs
           python3 - << 'PYEOF'
-          import json, os, shutil, sys, urllib.request, zipfile
+          import io, json, os, shutil, sys, urllib.request, zipfile
 
           headers = {"User-Agent": "GGTTS-Builder"}
           token = os.environ.get("GH_TOKEN")
@@ -41,61 +41,108 @@ jobs:
               print(f"Checking AAR: {url}", flush=True)
               tmp = "/tmp/sherpa-candidate.aar"
               req = urllib.request.Request(url, headers=headers)
-              with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+              with urllib.request.urlopen(req, timeout=180) as r, open(tmp, "wb") as f:
                   while True:
                       chunk = r.read(1024 * 1024)
                       if not chunk:
                           break
                       f.write(chunk)
               with zipfile.ZipFile(tmp, "r") as z:
-                  for name in z.namelist():
-                      if name.startswith("jni/arm64-v8a/") and name.endswith(".so") and "onnxruntime" not in name:
-                          data = z.read(name)
-                          if b"phontab" in data and b"espeak" in data.lower():
-                              print(f"FOUND WORKING ESPEAK AAR: {url} (matched in {name})", flush=True)
-                              shutil.move(tmp, "app/libs/sherpa-onnx.aar")
-                              return True
-              print("  -> No espeak-ng frontend inside this AAR, skipping.", flush=True)
+                  names = z.namelist()
+                  has_arm64 = any(n.startswith("jni/arm64-v8a/") and n.endswith(".so") for n in names)
+                  has_supertonic = False
+                  if "classes.jar" in names:
+                      with zipfile.ZipFile(io.BytesIO(z.read("classes.jar")), "r") as cj:
+                          has_supertonic = any("OfflineTtsSupertonicModelConfig" in c for c in cj.namelist())
+                  if has_arm64 and has_supertonic:
+                      print(f"FOUND SUPERTONIC AAR: {url}", flush=True)
+                      shutil.move(tmp, "app/libs/sherpa-onnx.aar")
+                      return True
+              print("  -> Missing Supertonic config or arm64 libs, skipping.", flush=True)
               return False
 
-          endpoints = [
-              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest",
-              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.12.10",
-              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.12.0",
-              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.11.5",
-              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.11.2",
-              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.11.0",
-              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.10.42",
-              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.10.30",
-              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.10.20",
-          ]
-
-          for ep in endpoints:
-              try:
-                  rel = get_json(ep)
-              except Exception as e:
-                  print(f"Skipping {ep}: {e}", flush=True)
-                  continue
+          releases = get_json("https://api.github.com/repos/k2-fsa/sherpa-onnx/releases?per_page=10")
+          for rel in releases:
               aars = [a["browser_download_url"] for a in rel.get("assets", []) if a["name"].endswith(".aar")]
-              aars.sort(key=lambda u: (0 if ("espeak" in u.lower() or ("tts" in u.lower() and "no-tts" not in u.lower())) else 1, len(u)))
+              aars.sort(key=lambda u: (1 if "no-tts" in u.lower() else 0, len(u)))
               for url in aars:
                   try:
                       if check_aar(url):
                           sys.exit(0)
                   except Exception as e:
-                      print(f"Error testing {url}: {e}", flush=True)
+                      print(f"Error checking {url}: {e}", flush=True)
 
-          print("ERROR: Could not find any sherpa-onnx AAR with espeak-ng frontend!", flush=True)
+          print("ERROR: Could not find sherpa-onnx AAR with OfflineTtsSupertonicModelConfig!", flush=True)
           sys.exit(1)
           PYEOF
 
-      - name: Download Hindi Piper Voice Model
+      - name: Download Supertonic-3 Hindi TTS Model
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p app/src/main/assets
-          curl -L https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-hi_IN-priyamvada-medium.tar.bz2 -o model.tar.bz2
-          tar xf model.tar.bz2 -C app/src/main/assets
-          mv app/src/main/assets/vits-piper-hi_IN-priyamvada-medium app/src/main/assets/hindi_model
-          rm model.tar.bz2
+          rm -rf /tmp/supertonic_extract app/src/main/assets/supertonic_model
+          mkdir -p /tmp/supertonic_extract
+          python3 - << 'PYEOF'
+          import json, os, shutil, sys, tarfile, urllib.request
+
+          headers = {"User-Agent": "GGTTS-Builder"}
+          token = os.environ.get("GH_TOKEN")
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+
+          direct_url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2"
+          archive_path = "/tmp/supertonic.tar.bz2"
+
+          def download(url):
+              print(f"Downloading model from: {url}", flush=True)
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=300) as r, open(archive_path, "wb") as f:
+                  while True:
+                      chunk = r.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      f.write(chunk)
+
+          try:
+              download(direct_url)
+          except Exception as e:
+              print(f"Direct URL failed ({e}), searching tts-models release...", flush=True)
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/tts-models",
+                  headers=headers,
+              )
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  rel = json.loads(r.read().decode())
+              candidates = [
+                  a["browser_download_url"]
+                  for a in rel.get("assets", [])
+                  if "supertonic-3" in a["name"].lower() and a["name"].endswith(".tar.bz2")
+              ]
+              candidates.sort(key=lambda u: (0 if "int8" in u.lower() else 1, len(u)))
+              if not candidates:
+                  print("ERROR: No supertonic-3 model archive found in tts-models!", flush=True)
+                  sys.exit(1)
+              download(candidates[0])
+
+          print("Extracting Supertonic-3 archive...", flush=True)
+          with tarfile.open(archive_path, "r:bz2") as tf:
+              tf.extractall("/tmp/supertonic_extract")
+
+          model_src = None
+          for root, _, files in os.walk("/tmp/supertonic_extract"):
+              if "tts.json" in files:
+                  model_src = root
+                  break
+
+          if not model_src:
+              print("ERROR: tts.json not found after extracting archive!", flush=True)
+              sys.exit(1)
+
+          shutil.move(model_src, "app/src/main/assets/supertonic_model")
+          os.remove(archive_path)
+          print("Model files ready:", os.listdir("app/src/main/assets/supertonic_model"), flush=True)
+          PYEOF
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3

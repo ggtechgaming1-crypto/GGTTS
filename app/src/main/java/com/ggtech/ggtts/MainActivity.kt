@@ -1,8 +1,5 @@
 package com.ggtech.ggtts
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -10,56 +7,70 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.k2fsa.sherpa.onnx.GenerationConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
     private var currentSpeed = 1.0f
+    private var totalSpeakers = 1
+    private var sampleRate = 24000
     private var audioTrack: AudioTrack? = null
-    private var activeDownloadId: String? = null
-    private var systemTts: TextToSpeech? = null
 
     private lateinit var statusText: TextView
-    private lateinit var modelsContainer: LinearLayout
+    private lateinit var speakersContainer: LinearLayout
+    private lateinit var stepsLabel: TextView
+    private lateinit var stepsRow: LinearLayout
     private lateinit var btnSpeak: Button
-    private lateinit var traceText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         statusText = findViewById(R.id.statusText)
-        modelsContainer = findViewById(R.id.modelsContainer)
+        speakersContainer = findViewById(R.id.speakersContainer)
+        stepsLabel = findViewById(R.id.stepsLabel)
+        stepsRow = findViewById(R.id.stepsRow)
         val inputText = findViewById<EditText>(R.id.inputText)
         val speedLabel = findViewById<TextView>(R.id.speedLabel)
         val speedSeekBar = findViewById<SeekBar>(R.id.speedSeekBar)
         btnSpeak = findViewById(R.id.btnSpeak)
-        val btnTestSystemTts = findViewById<Button>(R.id.btnTestSystemTts)
         val btnSystemSettings = findViewById<Button>(R.id.btnSystemSettings)
-        val btnCopyTrace = findViewById<Button>(R.id.btnCopyTrace)
-        traceText = findViewById(R.id.traceText)
 
         btnSpeak.isEnabled = false
-        renderModelCards()
-        loadActiveEngine()
-        refreshTrace()
+        renderStepButtons()
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val engine = TtsEngineHolder.getInstance(this@MainActivity)
+                totalSpeakers = engine.numSpeakers().coerceAtLeast(1)
+                sampleRate = engine.sampleRate()
+                val savedSid = TtsSettings.getSpeakerId(this@MainActivity).coerceIn(0, totalSpeakers - 1)
+                TtsSettings.setSpeakerId(this@MainActivity, savedSid)
+
+                withContext(Dispatchers.Main) {
+                    renderSpeakerButtons()
+                    updateReadyStatus()
+                    btnSpeak.isEnabled = true
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    statusText.text = "Engine error: ${e.message}"
+                }
+            }
+        }
 
         speedSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -72,26 +83,34 @@ class MainActivity : AppCompatActivity() {
 
         btnSpeak.setOnClickListener {
             val text = inputText.text.toString().trim()
-            if (text.isEmpty() || activeDownloadId != null) return@setOnClickListener
+            if (text.isEmpty()) return@setOnClickListener
             btnSpeak.isEnabled = false
-            statusText.text = "Generating voice..."
+            statusText.text = "Generating Supertonic-3 voice..."
 
             lifecycleScope.launch(Dispatchers.IO) {
                 try {
                     val engine = TtsEngineHolder.getInstance(this@MainActivity)
-                    val audio = engine.generate(text = text, sid = 0, speed = currentSpeed)
-                    val rate = engine.sampleRate()
+                    val sid = TtsSettings.getSpeakerId(this@MainActivity).coerceIn(0, totalSpeakers - 1)
+                    val steps = TtsSettings.getNumSteps(this@MainActivity)
+                    val genConfig = GenerationConfig(
+                        sid = sid,
+                        numSteps = steps,
+                        speed = currentSpeed,
+                        extra = mapOf("lang" to "hi")
+                    )
+                    val audio = engine.generateWithConfigAndCallback(
+                        text = text,
+                        config = genConfig,
+                        callback = { 1 }
+                    )
                     if (audio.samples.isNotEmpty()) {
                         withContext(Dispatchers.Main) {
-                            statusText.text = "Playing..."
+                            statusText.text = "Playing Voice ${sid + 1}..."
                         }
-                        playSamples(audio.samples, rate)
+                        playSamples(audio.samples, engine.sampleRate())
                     }
-                    val activeName = VoiceModelManager.getModelById(
-                        VoiceModelManager.getSelectedModelId(this@MainActivity)
-                    ).title
                     withContext(Dispatchers.Main) {
-                        statusText.text = "Ready • Active: $activeName"
+                        updateReadyStatus()
                         btnSpeak.isEnabled = true
                     }
                 } catch (e: Exception) {
@@ -103,40 +122,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        btnTestSystemTts.setOnClickListener {
-            val text = inputText.text.toString().trim().ifEmpty { "नमस्ते, यह सिस्टम टेस्ट है।" }
-            ServiceTrace.log(this, "APP init TextToSpeech(pkg=$packageName)")
-            refreshTrace()
-
-            systemTts?.shutdown()
-            systemTts = TextToSpeech(this, { status ->
-                ServiceTrace.log(this, "APP onInit status=$status")
-                if (status == TextToSpeech.SUCCESS) {
-                    val tts = systemTts
-                    val langRes = tts?.setLanguage(Locale("hi", "IN"))
-                    tts?.setSpeechRate(currentSpeed)
-                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {
-                            ServiceTrace.log(this@MainActivity, "APP utterance onStart")
-                            runOnUiThread { refreshTrace() }
-                        }
-                        override fun onDone(utteranceId: String?) {
-                            ServiceTrace.log(this@MainActivity, "APP utterance onDone")
-                            runOnUiThread { refreshTrace() }
-                        }
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            ServiceTrace.log(this@MainActivity, "APP utterance onError")
-                            runOnUiThread { refreshTrace() }
-                        }
-                    })
-                    val speakRes = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), "ggtts_test")
-                    ServiceTrace.log(this, "APP setLang=$langRes speak=$speakRes")
-                }
-                runOnUiThread { refreshTrace() }
-            }, packageName)
-        }
-
         btnSystemSettings.setOnClickListener {
             try {
                 startActivity(Intent("com.android.settings.TTS_SETTINGS"))
@@ -144,230 +129,92 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }
-
-        btnCopyTrace.setOnClickListener {
-            refreshTrace()
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("GGTTS Trace", traceText.text))
-            Toast.makeText(this, "Trace copied!", Toast.LENGTH_SHORT).show()
-        }
     }
 
-    override fun onResume() {
-        super.onResume()
-        refreshTrace()
+    private fun updateReadyStatus() {
+        val sid = TtsSettings.getSpeakerId(this)
+        statusText.text = "Ready • Voice ${sid + 1} of $totalSpeakers (${sampleRate} Hz)"
     }
 
-    private fun refreshTrace() {
-        if (::traceText.isInitialized) {
-            traceText.text = ServiceTrace.read(this)
-        }
-    }
-
-    private fun loadActiveEngine() {
-        btnSpeak.isEnabled = false
-        val selected = VoiceModelManager.getModelById(VoiceModelManager.getSelectedModelId(this))
-        statusText.text = "Loading ${selected.title}..."
-
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                TtsEngineHolder.getInstance(this@MainActivity)
-                withContext(Dispatchers.Main) {
-                    statusText.text = "Ready • Active: ${selected.title}"
-                    btnSpeak.isEnabled = activeDownloadId == null
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    statusText.text = "Engine error: ${e.message}"
-                }
-            }
-        }
-    }
-
-    private fun renderModelCards() {
-        modelsContainer.removeAllViews()
-        val selectedId = VoiceModelManager.getSelectedModelId(this)
-
-        for (model in VoiceModelManager.models) {
-            val isAvailable = VoiceModelManager.isAvailable(this, model)
-            val isSelected = model.id == selectedId
-            val isDownloadingThis = activeDownloadId == model.id
-
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = GradientDrawable().apply {
-                    setColor(if (isSelected) Color.parseColor("#1A2D42") else Color.parseColor("#1E1E1E"))
-                    cornerRadius = dp(12).toFloat()
-                    setStroke(
-                        dp(if (isSelected) 2 else 1),
-                        if (isSelected) Color.parseColor("#2196F3") else Color.parseColor("#333333")
-                    )
-                }
+    private fun renderSpeakerButtons() {
+        speakersContainer.removeAllViews()
+        val selectedSid = TtsSettings.getSpeakerId(this)
+        val perRow = 2
+        var i = 0
+        while (i < totalSpeakers) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    bottomMargin = dp(10)
+                    bottomMargin = dp(8)
                 }
             }
-
-            val titleTv = TextView(this).apply {
-                text = if (isSelected) "${model.title}  •  ACTIVE" else model.title
-                setTextColor(if (isSelected) Color.parseColor("#64B5F6") else Color.WHITE)
-                textSize = 15f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-            }
-
-            val subTv = TextView(this).apply {
-                text = when {
-                    isSelected -> "${model.subtitle} (System Default)"
-                    isAvailable -> "${model.subtitle} • Downloaded"
-                    else -> model.subtitle
-                }
-                setTextColor(Color.parseColor("#AAAAAA"))
-                textSize = 12f
-                setPadding(0, dp(2), 0, dp(8))
-            }
-
-            val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                max = 100
-                visibility = if (isDownloadingThis) View.VISIBLE else View.GONE
-            }
-
-            val progressTv = TextView(this).apply {
-                setTextColor(Color.parseColor("#FFCA28"))
-                textSize = 12f
-                visibility = if (isDownloadingThis) View.VISIBLE else View.GONE
-                setPadding(0, dp(2), 0, dp(6))
-            }
-
-            val btnRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-
-            val primaryBtn = Button(this).apply {
-                layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
-                textSize = 13f
-                when {
-                    isDownloadingThis -> {
-                        text = "Downloading..."
-                        isEnabled = false
+            for (col in 0 until perRow) {
+                val sid = i + col
+                if (sid >= totalSpeakers) break
+                val isSelected = sid == selectedSid
+                val btn = Button(this).apply {
+                    text = if (isSelected) "Voice ${sid + 1} ✓" else "Voice ${sid + 1}"
+                    textSize = 13f
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        setColor(if (isSelected) Color.parseColor("#1976D2") else Color.parseColor("#1E1E1E"))
+                        cornerRadius = dp(10).toFloat()
+                        setStroke(
+                            dp(if (isSelected) 2 else 1),
+                            if (isSelected) Color.parseColor("#64B5F6") else Color.parseColor("#333333")
+                        )
                     }
-                    isSelected -> {
-                        text = "Selected ✓"
-                        isEnabled = false
-                        setBackgroundColor(Color.parseColor("#2E7D32"))
-                        setTextColor(Color.WHITE)
-                    }
-                    isAvailable -> {
-                        text = "Set Active"
-                        isEnabled = activeDownloadId == null
-                        setBackgroundColor(Color.parseColor("#1976D2"))
-                        setTextColor(Color.WHITE)
-                        setOnClickListener {
-                            VoiceModelManager.setSelectedModelId(this@MainActivity, model.id)
-                            renderModelCards()
-                            loadActiveEngine()
-                            Toast.makeText(
-                                this@MainActivity,
-                                "${model.title} set as active voice",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                    else -> {
-                        text = "Download"
-                        isEnabled = activeDownloadId == null
-                        setBackgroundColor(Color.parseColor("#EF6C00"))
-                        setTextColor(Color.WHITE)
-                        setOnClickListener {
-                            startDownload(model, progressBar, progressTv, this)
-                        }
-                    }
-                }
-            }
-            btnRow.addView(primaryBtn)
-
-            if (!model.bundledInAssets && isAvailable && !isDownloadingThis) {
-                val deleteBtn = Button(this).apply {
-                    text = "Delete"
-                    textSize = 12f
-                    isEnabled = activeDownloadId == null
-                    setBackgroundColor(Color.parseColor("#422222"))
-                    setTextColor(Color.parseColor("#FF8A80"))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        dp(40)
-                    ).apply {
-                        marginStart = dp(8)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                        if (col == 0 && sid + 1 < totalSpeakers) marginEnd = dp(8)
                     }
                     setOnClickListener {
-                        VoiceModelManager.deleteModel(this@MainActivity, model)
-                        renderModelCards()
-                        loadActiveEngine()
-                        Toast.makeText(this@MainActivity, "${model.title} deleted", Toast.LENGTH_SHORT).show()
+                        TtsSettings.setSpeakerId(this@MainActivity, sid)
+                        renderSpeakerButtons()
+                        updateReadyStatus()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Voice ${sid + 1} set as system default",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
-                btnRow.addView(deleteBtn)
+                row.addView(btn)
             }
-
-            card.addView(titleTv)
-            card.addView(subTv)
-            card.addView(progressBar)
-            card.addView(progressTv)
-            card.addView(btnRow)
-            modelsContainer.addView(card)
+            speakersContainer.addView(row)
+            i += perRow
         }
     }
 
-    private fun startDownload(
-        model: VoiceModel,
-        progressBar: ProgressBar,
-        progressTv: TextView,
-        btn: Button
-    ) {
-        if (activeDownloadId != null) return
-        activeDownloadId = model.id
-        btnSpeak.isEnabled = false
-        btn.isEnabled = false
-        btn.text = "Downloading..."
-        progressBar.visibility = View.VISIBLE
-        progressBar.progress = 0
-        progressTv.visibility = View.VISIBLE
-        progressTv.text = "Starting download..."
+    private fun renderStepButtons() {
+        stepsRow.removeAllViews()
+        val currentSteps = TtsSettings.getNumSteps(this)
+        val options = listOf(5 to "Fast (5)", 8 to "Balanced (8)", 12 to "High (12)")
+        val currentLabel = options.firstOrNull { it.first == currentSteps }?.second ?: "$currentSteps"
+        stepsLabel.text = "Voice Quality Steps: $currentLabel"
 
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                VoiceModelManager.downloadAndExtract(this@MainActivity, model) { pct, msg ->
-                    runOnUiThread {
-                        progressBar.progress = pct
-                        progressTv.text = "$msg ($pct%)"
-                    }
+        options.forEachIndexed { idx, (steps, label) ->
+            val isSelected = steps == currentSteps
+            val btn = Button(this).apply {
+                text = label
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    setColor(if (isSelected) Color.parseColor("#2E7D32") else Color.parseColor("#1E1E1E"))
+                    cornerRadius = dp(8).toFloat()
+                    setStroke(dp(1), if (isSelected) Color.parseColor("#81C784") else Color.parseColor("#333333"))
                 }
-                VoiceModelManager.setSelectedModelId(this@MainActivity, model.id)
-                withContext(Dispatchers.Main) {
-                    activeDownloadId = null
-                    Toast.makeText(
-                        this@MainActivity,
-                        "${model.title} downloaded & activated!",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    renderModelCards()
-                    loadActiveEngine()
+                layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                    if (idx < options.lastIndex) marginEnd = dp(6)
                 }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    activeDownloadId = null
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Download failed: ${e.message}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    renderModelCards()
-                    btnSpeak.isEnabled = true
+                setOnClickListener {
+                    TtsSettings.setNumSteps(this@MainActivity, steps)
+                    renderStepButtons()
                 }
             }
+            stepsRow.addView(btn)
         }
     }
 
@@ -417,7 +264,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        systemTts?.shutdown()
         try {
             audioTrack?.stop()
             audioTrack?.release()
