@@ -37,14 +37,14 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                TtsEngineHolder.getInstance(this@MainActivity)
+                val engine = TtsEngineHolder.getInstance(this@MainActivity)
                 withContext(Dispatchers.Main) {
-                    statusText.text = "Engine Ready (Offline Hindi AI)"
+                    statusText.text = "Engine Ready (${engine.sampleRate()} Hz)"
                     btnSpeak.isEnabled = true
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    statusText.text = "Error: ${e.message}"
+                    statusText.text = "Init Error: ${e.message}"
                 }
             }
         }
@@ -68,10 +68,22 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val engine = TtsEngineHolder.getInstance(this@MainActivity)
                     val audio = engine.generate(text = text, sid = 0, speed = currentSpeed)
-                    playSamples(audio.samples, engine.sampleRate())
-                    withContext(Dispatchers.Main) {
-                        statusText.text = "Engine Ready (Offline Hindi AI)"
-                        btnSpeak.isEnabled = true
+                    val count = audio.samples.size
+                    val rate = engine.sampleRate()
+                    if (count == 0) {
+                        withContext(Dispatchers.Main) {
+                            statusText.text = "Generated 0 samples (Rate: $rate)"
+                            btnSpeak.isEnabled = true
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            statusText.text = "Playing ($count samples @ ${rate}Hz)"
+                        }
+                        playSamples(audio.samples, rate)
+                        withContext(Dispatchers.Main) {
+                            statusText.text = "Engine Ready (${rate} Hz)"
+                            btnSpeak.isEnabled = true
+                        }
                     }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
@@ -92,7 +104,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playSamples(samples: FloatArray, sampleRate: Int) {
-        if (samples.isEmpty()) return
         try {
             audioTrack?.stop()
             audioTrack?.release()
