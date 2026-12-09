@@ -19,12 +19,75 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Download Sherpa-ONNX AAR
+      - name: Download Sherpa-ONNX AAR (with espeak-ng frontend)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p app/libs
-          AAR_URL=$(curl -s https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest | grep -o 'https://[^"]*\.aar' | head -n 1)
-          echo "Downloading AAR from: $AAR_URL"
-          curl -L "$AAR_URL" -o app/libs/sherpa-onnx.aar
+          python3 - << 'PYEOF'
+          import json, os, shutil, sys, urllib.request, zipfile
+
+          headers = {"User-Agent": "GGTTS-Builder"}
+          token = os.environ.get("GH_TOKEN")
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+
+          def get_json(url):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.loads(r.read().decode())
+
+          def check_aar(url):
+              print(f"Checking AAR: {url}", flush=True)
+              tmp = "/tmp/sherpa-candidate.aar"
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+                  while True:
+                      chunk = r.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      f.write(chunk)
+              with zipfile.ZipFile(tmp, "r") as z:
+                  for name in z.namelist():
+                      if name.startswith("jni/arm64-v8a/") and name.endswith(".so") and "onnxruntime" not in name:
+                          data = z.read(name)
+                          if b"phontab" in data and b"espeak" in data.lower():
+                              print(f"FOUND WORKING ESPEAK AAR: {url} (matched in {name})", flush=True)
+                              shutil.move(tmp, "app/libs/sherpa-onnx.aar")
+                              return True
+              print("  -> No espeak-ng frontend inside this AAR, skipping.", flush=True)
+              return False
+
+          endpoints = [
+              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest",
+              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.12.10",
+              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.12.0",
+              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.11.5",
+              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.11.2",
+              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.11.0",
+              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.10.42",
+              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.10.30",
+              "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.10.20",
+          ]
+
+          for ep in endpoints:
+              try:
+                  rel = get_json(ep)
+              except Exception as e:
+                  print(f"Skipping {ep}: {e}", flush=True)
+                  continue
+              aars = [a["browser_download_url"] for a in rel.get("assets", []) if a["name"].endswith(".aar")]
+              aars.sort(key=lambda u: (0 if ("espeak" in u.lower() or ("tts" in u.lower() and "no-tts" not in u.lower())) else 1, len(u)))
+              for url in aars:
+                  try:
+                      if check_aar(url):
+                          sys.exit(0)
+                  except Exception as e:
+                      print(f"Error testing {url}: {e}", flush=True)
+
+          print("ERROR: Could not find any sherpa-onnx AAR with espeak-ng frontend!", flush=True)
+          sys.exit(1)
+          PYEOF
 
       - name: Download Hindi Piper Voice Model
         run: |
