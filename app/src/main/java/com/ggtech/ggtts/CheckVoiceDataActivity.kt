@@ -8,6 +8,7 @@ import android.speech.tts.TextToSpeech
 class CheckVoiceDataActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ServiceTrace.log(this, "CHECK_VOICE_DATA -> PASS")
         val resultIntent = Intent().apply {
             putStringArrayListExtra(
                 TextToSpeech.Engine.EXTRA_AVAILABLE_VOICES,

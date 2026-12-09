@@ -2,6 +2,7 @@ package com.ggtech.ggtts
 
 import android.content.Context
 import android.content.res.AssetManager
+import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
@@ -12,11 +13,12 @@ import java.io.FileOutputStream
 object TtsEngineHolder {
     @Volatile
     private var tts: OfflineTts? = null
-    private val lock = Any()
+    private val initLock = Any()
+    private val genLock = Any()
 
     fun getInstance(context: Context): OfflineTts {
         tts?.let { return it }
-        synchronized(lock) {
+        synchronized(initLock) {
             tts?.let { return it }
             val appCtx = context.applicationContext
             val modelDir = ensureModelCopied(appCtx)
@@ -50,6 +52,34 @@ object TtsEngineHolder {
             val instance = OfflineTts(assetManager = null, config = config)
             tts = instance
             return instance
+        }
+    }
+
+    fun generateSamples(
+        context: Context,
+        text: String,
+        sid: Int,
+        numSteps: Int,
+        speed: Float,
+        lang: String,
+        shouldStop: () -> Boolean = { false }
+    ): Pair<FloatArray, Int> {
+        val engine = getInstance(context)
+        val maxSpeakers = engine.numSpeakers().coerceAtLeast(1)
+        val safeSid = sid.coerceIn(0, maxSpeakers - 1)
+        val genConfig = GenerationConfig(
+            sid = safeSid,
+            numSteps = numSteps.coerceIn(2, 20),
+            speed = speed.coerceIn(0.6f, 1.8f),
+            extra = mapOf("lang" to lang)
+        )
+        synchronized(genLock) {
+            val audio = engine.generateWithConfigAndCallback(
+                text = text,
+                config = genConfig,
+                callback = { if (shouldStop()) 0 else 1 }
+            )
+            return Pair(audio.samples, engine.sampleRate())
         }
     }
 
