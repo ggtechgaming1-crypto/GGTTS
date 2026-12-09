@@ -1,5 +1,8 @@
 package com.ggtech.ggtts
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -7,6 +10,8 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -22,16 +27,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
     private var currentSpeed = 1.0f
     private var audioTrack: AudioTrack? = null
     private var activeDownloadId: String? = null
+    private var systemTts: TextToSpeech? = null
 
     private lateinit var statusText: TextView
     private lateinit var modelsContainer: LinearLayout
     private lateinit var btnSpeak: Button
+    private lateinit var traceText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,11 +51,15 @@ class MainActivity : AppCompatActivity() {
         val speedLabel = findViewById<TextView>(R.id.speedLabel)
         val speedSeekBar = findViewById<SeekBar>(R.id.speedSeekBar)
         btnSpeak = findViewById(R.id.btnSpeak)
+        val btnTestSystemTts = findViewById<Button>(R.id.btnTestSystemTts)
         val btnSystemSettings = findViewById<Button>(R.id.btnSystemSettings)
+        val btnCopyTrace = findViewById<Button>(R.id.btnCopyTrace)
+        traceText = findViewById(R.id.traceText)
 
         btnSpeak.isEnabled = false
         renderModelCards()
         loadActiveEngine()
+        refreshTrace()
 
         speedSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -91,12 +103,64 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        btnTestSystemTts.setOnClickListener {
+            val text = inputText.text.toString().trim().ifEmpty { "नमस्ते, यह सिस्टम टेस्ट है।" }
+            ServiceTrace.log(this, "APP init TextToSpeech(pkg=$packageName)")
+            refreshTrace()
+
+            systemTts?.shutdown()
+            systemTts = TextToSpeech(this, { status ->
+                ServiceTrace.log(this, "APP onInit status=$status")
+                if (status == TextToSpeech.SUCCESS) {
+                    val tts = systemTts
+                    val langRes = tts?.setLanguage(Locale("hi", "IN"))
+                    tts?.setSpeechRate(currentSpeed)
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            ServiceTrace.log(this@MainActivity, "APP utterance onStart")
+                            runOnUiThread { refreshTrace() }
+                        }
+                        override fun onDone(utteranceId: String?) {
+                            ServiceTrace.log(this@MainActivity, "APP utterance onDone")
+                            runOnUiThread { refreshTrace() }
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            ServiceTrace.log(this@MainActivity, "APP utterance onError")
+                            runOnUiThread { refreshTrace() }
+                        }
+                    })
+                    val speakRes = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), "ggtts_test")
+                    ServiceTrace.log(this, "APP setLang=$langRes speak=$speakRes")
+                }
+                runOnUiThread { refreshTrace() }
+            }, packageName)
+        }
+
         btnSystemSettings.setOnClickListener {
             try {
                 startActivity(Intent("com.android.settings.TTS_SETTINGS"))
             } catch (_: Exception) {
                 startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
+        }
+
+        btnCopyTrace.setOnClickListener {
+            refreshTrace()
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("GGTTS Trace", traceText.text))
+            Toast.makeText(this, "Trace copied!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshTrace()
+    }
+
+    private fun refreshTrace() {
+        if (::traceText.isInitialized) {
+            traceText.text = ServiceTrace.read(this)
         }
     }
 
@@ -353,6 +417,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        systemTts?.shutdown()
         try {
             audioTrack?.stop()
             audioTrack?.release()

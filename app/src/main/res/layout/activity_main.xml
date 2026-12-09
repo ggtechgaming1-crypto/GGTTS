@@ -57,7 +57,7 @@
         <EditText
             android:id="@+id/inputText"
             android:layout_width="match_parent"
-            android:layout_height="110dp"
+            android:layout_height="100dp"
             android:background="#1E1E1E"
             android:gravity="top|start"
             android:hint="यहाँ हिंदी में लिखें..."
@@ -87,20 +87,70 @@
         <Button
             android:id="@+id/btnSpeak"
             android:layout_width="match_parent"
-            android:layout_height="50dp"
-            android:text="आवाज़ सुनें (Speak)"
+            android:layout_height="48dp"
+            android:text="आवाज़ सुनें (Direct App Audio)"
             android:backgroundTint="#2196F3"
             android:textColor="#FFFFFF"
             android:textStyle="bold"
-            android:layout_marginBottom="10dp"/>
+            android:layout_marginBottom="8dp"/>
+
+        <Button
+            android:id="@+id/btnTestSystemTts"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:text="Test System TTS Service"
+            android:backgroundTint="#2E7D32"
+            android:textColor="#FFFFFF"
+            android:textStyle="bold"
+            android:layout_marginBottom="8dp"/>
 
         <Button
             android:id="@+id/btnSystemSettings"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
+            android:layout_height="46dp"
             android:text="Open System TTS Settings"
             android:backgroundTint="#333333"
-            android:textColor="#FFFFFF"/>
+            android:textColor="#FFFFFF"
+            android:layout_marginBottom="16dp"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginBottom="6dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="System Service Trace"
+                android:textColor="#90CAF9"
+                android:textSize="14sp"
+                android:textStyle="bold"/>
+
+            <Button
+                android:id="@+id/btnCopyTrace"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:text="Copy Trace"
+                android:textSize="12sp"
+                android:backgroundTint="#FF9800"
+                android:textColor="#000000"/>
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/traceText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="120dp"
+            android:background="#000000"
+            android:padding="10dp"
+            android:text="No service events yet."
+            android:textColor="#00FF66"
+            android:textSize="11sp"
+            android:fontFamily="monospace"
+            android:textIsSelectable="true"/>
 
     </LinearLayout>
 </ScrollView>

@@ -5,11 +5,8 @@ import android.speech.tts.SynthesisCallback
 import android.speech.tts.SynthesisRequest
 import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeechService
-import android.speech.tts.Voice
-import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Locale
 
 class HindiTtsService : TextToSpeechService() {
 
@@ -24,68 +21,65 @@ class HindiTtsService : TextToSpeechService() {
 
     override fun onCreate() {
         super.onCreate()
-        Log.d("GGTTS_SVC", "Service onCreate")
+        ServiceTrace.log(this, "SVC onCreate")
         Thread {
             try {
                 TtsEngineHolder.getInstance(this)
-                Log.d("GGTTS_SVC", "Engine preloaded in service")
-            } catch (e: Exception) {
-                Log.e("GGTTS_SVC", "Preload error: ${e.message}")
+                ServiceTrace.log(this, "SVC preload OK")
+            } catch (t: Throwable) {
+                ServiceTrace.log(this, "SVC preload ERR: ${t.message}")
             }
         }.start()
     }
 
     override fun onIsLanguageAvailable(lang: String?, country: String?, variant: String?): Int {
-        val code = lang?.lowercase() ?: ""
-        Log.d("GGTTS_SVC", "onIsLanguageAvailable: $lang-$country")
-        return when {
-            code.isEmpty() || code == "hin" || code == "hi" || code == "eng" || code == "en" ->
-                TextToSpeech.LANG_COUNTRY_AVAILABLE
-            else -> TextToSpeech.LANG_AVAILABLE
+        val l = lang?.lowercase() ?: ""
+        val c = country?.uppercase() ?: ""
+        return when (l) {
+            "hin", "hi" -> {
+                if (c.isEmpty() || c == "IND" || c == "IN") {
+                    TextToSpeech.LANG_COUNTRY_AVAILABLE
+                } else {
+                    TextToSpeech.LANG_AVAILABLE
+                }
+            }
+            "eng", "en" -> {
+                if (c.isEmpty() || c == "IND" || c == "IN" || c == "USA" || c == "US") {
+                    TextToSpeech.LANG_COUNTRY_AVAILABLE
+                } else {
+                    TextToSpeech.LANG_AVAILABLE
+                }
+            }
+            else -> TextToSpeech.LANG_NOT_SUPPORTED
         }
     }
 
     override fun onLoadLanguage(lang: String?, country: String?, variant: String?): Int {
-        Log.d("GGTTS_SVC", "onLoadLanguage: $lang-$country")
-        if (!lang.isNullOrBlank()) currentLang = lang
-        if (!country.isNullOrBlank()) currentCountry = country
-        return onIsLanguageAvailable(lang, country, variant)
+        val status = onIsLanguageAvailable(lang, country, variant)
+        if (status >= TextToSpeech.LANG_AVAILABLE) {
+            if (!lang.isNullOrBlank()) currentLang = lang
+            if (!country.isNullOrBlank()) currentCountry = country
+        }
+        ServiceTrace.log(this, "SVC onLoadLanguage($lang-$country) -> $status")
+        return status
     }
 
     override fun onGetLanguage(): Array<String> = arrayOf(currentLang, currentCountry, "")
 
-    override fun onGetVoices(): List<Voice> {
-        return listOf(
-            Voice("ggtts-hi-IN", Locale("hi", "IN"), Voice.QUALITY_HIGH, Voice.LATENCY_NORMAL, false, emptySet()),
-            Voice("ggtts-en-IN", Locale("en", "IN"), Voice.QUALITY_HIGH, Voice.LATENCY_NORMAL, false, emptySet()),
-            Voice("ggtts-en-US", Locale.US, Voice.QUALITY_HIGH, Voice.LATENCY_NORMAL, false, emptySet())
-        )
-    }
-
-    override fun onGetDefaultVoiceNameFor(lang: String?, country: String?, variant: String?): String {
-        val code = lang?.lowercase() ?: ""
-        return if (code == "eng" || code == "en") "ggtts-en-IN" else "ggtts-hi-IN"
-    }
-
-    override fun onIsValidVoiceName(voiceName: String?): Int {
-        return TextToSpeech.SUCCESS
-    }
-
-    override fun onLoadVoice(voiceName: String?): Int {
-        Log.d("GGTTS_SVC", "onLoadVoice: $voiceName")
-        return TextToSpeech.SUCCESS
-    }
-
     override fun onStop() {
-        Log.d("GGTTS_SVC", "onStop called")
+        ServiceTrace.log(this, "SVC onStop")
         isStopped = true
     }
 
+    @Suppress("DEPRECATION")
     override fun onSynthesizeText(request: SynthesisRequest?, callback: SynthesisCallback?) {
         if (request == null || callback == null) return
 
-        val rawText = request.charSequenceText?.toString()?.trim() ?: ""
-        Log.d("GGTTS_SVC", "onSynthesizeText len=${rawText.length} rate=${request.speechRate} lang=${request.language}")
+        val rawText = (request.charSequenceText?.toString() ?: request.text ?: "").trim()
+        ServiceTrace.log(
+            this,
+            "SVC synth len=${rawText.length} lang=${request.language}-${request.country} rate=${request.speechRate} pitch=${request.pitch}"
+        )
 
         if (rawText.isEmpty()) {
             callback.done()
@@ -93,60 +87,64 @@ class HindiTtsService : TextToSpeechService() {
         }
 
         isStopped = false
-        val engine = try {
-            TtsEngineHolder.getInstance(this)
-        } catch (e: Exception) {
-            Log.e("GGTTS_SVC", "Engine load failed: ${e.message}")
-            callback.error()
-            return
-        }
+        try {
+            onLoadLanguage(request.language, request.country, request.variant)
+            val engine = TtsEngineHolder.getInstance(this)
+            val sampleRate = engine.sampleRate()
+            val startRes = callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1)
+            ServiceTrace.log(this, "SVC start($sampleRate, PCM16, 1) -> $startRes")
 
-        val cleanedText = rawText
-            .replace(Regex("[*_`~#|•→←↑↓\\[\\]{}<>=]+"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .ifEmpty { rawText }
-
-        val rawRate = request.speechRate
-        val speed = if (rawRate <= 0) 1.0f else (rawRate / 100f).coerceIn(0.5f, 2.0f)
-        val sampleRate = engine.sampleRate()
-
-        val startRes = callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1)
-        Log.d("GGTTS_SVC", "callback.start($sampleRate) -> $startRes")
-
-        val sentences = cleanedText
-            .split(Regex("(?<=[।.!?\\n])"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-
-        var totalSamples = 0
-        for (sentence in sentences) {
-            if (isStopped) break
-            val audio = try {
-                engine.generate(text = sentence, sid = 0, speed = speed)
-            } catch (e: Exception) {
-                Log.e("GGTTS_SVC", "Generate error: ${e.message}")
-                continue
+            if (startRes != TextToSpeech.SUCCESS) {
+                callback.error()
+                return
             }
-            if (audio.samples.isEmpty()) continue
 
-            totalSamples += audio.samples.size
-            val pcmBytes = floatToPcm16(audio.samples)
-            val maxBuffer = (callback.maxBufferSize and -2).coerceAtLeast(1024)
-            var offset = 0
-            while (offset < pcmBytes.size && !isStopped) {
-                val len = minOf(maxBuffer, pcmBytes.size - offset)
-                val res = callback.audioAvailable(pcmBytes, offset, len)
-                if (res == TextToSpeech.ERROR) {
-                    Log.e("GGTTS_SVC", "audioAvailable returned ERROR")
-                    break
+            val cleanedText = rawText
+                .replace(Regex("[*_`~#|•→←↑↓\\[\\]{}<>=]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifEmpty { rawText }
+
+            val rawRate = request.speechRate
+            val speed = if (rawRate <= 0) 1.0f else (rawRate / 100f).coerceIn(0.5f, 2.0f)
+
+            val sentences = cleanedText
+                .split(Regex("(?<=[।.!?\\n])"))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+
+            var totalBytes = 0
+            for (sentence in sentences) {
+                if (isStopped) break
+                val audio = engine.generate(text = sentence, sid = 0, speed = speed)
+                if (audio.samples.isEmpty()) {
+                    ServiceTrace.log(this, "SVC empty chunk for len=${sentence.length}")
+                    continue
                 }
-                offset += len
+                val pcmBytes = floatToPcm16(audio.samples)
+                val maxBuf = (callback.maxBufferSize and -2).coerceAtLeast(1024)
+                var offset = 0
+                while (offset < pcmBytes.size && !isStopped) {
+                    val len = minOf(maxBuf, pcmBytes.size - offset)
+                    val writeRes = callback.audioAvailable(pcmBytes, offset, len)
+                    if (writeRes != TextToSpeech.SUCCESS) {
+                        ServiceTrace.log(this, "SVC audioAvailable ERR=$writeRes at offset=$offset")
+                        break
+                    }
+                    totalBytes += len
+                    offset += len
+                }
+            }
+
+            val doneRes = callback.done()
+            ServiceTrace.log(this, "SVC done=$doneRes bytes=$totalBytes stopped=$isStopped")
+        } catch (t: Throwable) {
+            ServiceTrace.log(this, "SVC EXCEPTION: ${t.javaClass.simpleName}: ${t.message}")
+            try {
+                callback.error()
+            } catch (_: Throwable) {
             }
         }
-
-        Log.d("GGTTS_SVC", "Synthesis finished: totalSamples=$totalSamples stopped=$isStopped")
-        callback.done()
     }
 
     private fun floatToPcm16(samples: FloatArray): ByteArray {
