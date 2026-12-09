@@ -12,29 +12,74 @@ import java.io.FileOutputStream
 object TtsEngineHolder {
     @Volatile
     private var tts: OfflineTts? = null
+
+    @Volatile
+    private var loadedModelId: String? = null
+
     private val lock = Any()
-    var debugInfo: String = ""
+
+    fun invalidate() {
+        synchronized(lock) {
+            try {
+                tts?.release()
+            } catch (_: Throwable) {
+            }
+            tts = null
+            loadedModelId = null
+        }
+    }
 
     fun getInstance(context: Context): OfflineTts {
-        tts?.let { return it }
-        synchronized(lock) {
-            tts?.let { return it }
-            val appCtx = context.applicationContext
-            val modelDir = File(appCtx.filesDir, "hindi_model_v2")
-            val dataDir = File(modelDir, "espeak-ng-data")
-            val hiDict = File(dataDir, "hi_dict")
+        val appCtx = context.applicationContext
+        val targetId = VoiceModelManager.getSelectedModelId(appCtx)
 
-            if (!hiDict.exists()) {
-                modelDir.deleteRecursively()
-                copyAssetsRecursive(appCtx.assets, "hindi_model", modelDir)
+        val current = tts
+        if (current != null && loadedModelId == targetId) {
+            return current
+        }
+
+        synchronized(lock) {
+            val wantedId = VoiceModelManager.getSelectedModelId(appCtx)
+            val existing = tts
+            if (existing != null && loadedModelId == wantedId) {
+                return existing
             }
 
-            val onnxFile = modelDir.listFiles()?.firstOrNull { it.name.endsWith(".onnx") }
-                ?: throw IllegalStateException("No .onnx file found")
-            val tokensFile = File(modelDir, "tokens.txt")
+            try {
+                existing?.release()
+            } catch (_: Throwable) {
+            }
+            tts = null
+            loadedModelId = null
 
-            val dataCount = dataDir.listFiles()?.size ?: 0
-            debugInfo = "onnx:${onnxFile.exists()} tok:${tokensFile.exists()} data:$dataCount hi:${hiDict.exists()}"
+            val defaultModel = VoiceModelManager.getModelById("priyamvada")
+            val defaultDir = ensureBundledModelCopied(appCtx, defaultModel)
+
+            val wantedModel = VoiceModelManager.getModelById(wantedId)
+            val activeModel: VoiceModel
+            val activeDir: File
+
+            if (wantedModel.id == defaultModel.id) {
+                activeModel = defaultModel
+                activeDir = defaultDir
+            } else if (VoiceModelManager.isDownloadedOnDisk(appCtx, wantedModel)) {
+                activeModel = wantedModel
+                activeDir = VoiceModelManager.getModelDir(appCtx, wantedModel)
+            } else {
+                activeModel = defaultModel
+                activeDir = defaultDir
+            }
+
+            val onnxFile = activeDir.listFiles()?.firstOrNull { it.name.endsWith(".onnx") }
+                ?: throw IllegalStateException("No .onnx file found for ${activeModel.id}")
+            val tokensFile = File(activeDir, "tokens.txt")
+
+            val modelEspeakDir = File(activeDir, "espeak-ng-data")
+            val dataDir = if (File(modelEspeakDir, "hi_dict").exists()) {
+                modelEspeakDir
+            } else {
+                File(defaultDir, "espeak-ng-data")
+            }
 
             val vitsConfig = OfflineTtsVitsModelConfig(
                 model = onnxFile.absolutePath,
@@ -44,14 +89,26 @@ object TtsEngineHolder {
             val modelConfig = OfflineTtsModelConfig(
                 vits = vitsConfig,
                 numThreads = 2,
-                debug = true,
+                debug = false,
                 provider = "cpu"
             )
             val config = OfflineTtsConfig(model = modelConfig)
             val instance = OfflineTts(assetManager = null, config = config)
             tts = instance
+            loadedModelId = activeModel.id
             return instance
         }
+    }
+
+    private fun ensureBundledModelCopied(context: Context, model: VoiceModel): File {
+        val modelDir = VoiceModelManager.getModelDir(context, model)
+        val hiDict = File(File(modelDir, "espeak-ng-data"), "hi_dict")
+        val hasOnnx = modelDir.listFiles()?.any { it.name.endsWith(".onnx") } == true
+        if (!hiDict.exists() || !hasOnnx) {
+            modelDir.deleteRecursively()
+            copyAssetsRecursive(context.assets, "hindi_model", modelDir)
+        }
+        return modelDir
     }
 
     private fun copyAssetsRecursive(assets: AssetManager, path: String, outFile: File) {
@@ -65,7 +122,6 @@ object TtsEngineHolder {
                     }
                 }
             } catch (_: Exception) {
-                // Skip empty directories
                 outFile.mkdirs()
             }
         } else {
