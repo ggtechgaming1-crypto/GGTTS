@@ -208,6 +208,13 @@ class MainActivity : AppCompatActivity() {
         track.write(pcmBytes, 0, pcmBytes.size)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::debugLogText.isInitialized) {
+            debugLogText.text = buildDiagnostics()
+        }
+    }
+
     override fun onDestroy() {
         try {
             audioTrack?.stop()
