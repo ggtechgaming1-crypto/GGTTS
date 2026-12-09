@@ -72,7 +72,7 @@ class MainActivity : AppCompatActivity() {
                     val rate = engine.sampleRate()
                     if (count == 0) {
                         withContext(Dispatchers.Main) {
-                            statusText.text = "Generated 0 samples (Rate: $rate)"
+                            statusText.text = "0 samples | ${TtsEngineHolder.debugInfo}"
                             btnSpeak.isEnabled = true
                         }
                     } else {

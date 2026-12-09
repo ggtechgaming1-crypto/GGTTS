@@ -13,22 +13,28 @@ object TtsEngineHolder {
     @Volatile
     private var tts: OfflineTts? = null
     private val lock = Any()
+    var debugInfo: String = ""
 
     fun getInstance(context: Context): OfflineTts {
         tts?.let { return it }
         synchronized(lock) {
             tts?.let { return it }
             val appCtx = context.applicationContext
-            val modelDir = File(appCtx.filesDir, "hindi_model")
-            val onnxFileCheck = modelDir.listFiles()?.firstOrNull { it.name.endsWith(".onnx") }
-            if (onnxFileCheck == null) {
+            val modelDir = File(appCtx.filesDir, "hindi_model_v2")
+            val dataDir = File(modelDir, "espeak-ng-data")
+            val hiDict = File(dataDir, "hi_dict")
+
+            if (!hiDict.exists()) {
+                modelDir.deleteRecursively()
                 copyAssetsRecursive(appCtx.assets, "hindi_model", modelDir)
             }
 
             val onnxFile = modelDir.listFiles()?.firstOrNull { it.name.endsWith(".onnx") }
-                ?: throw IllegalStateException("No .onnx file found in ${modelDir.absolutePath}")
+                ?: throw IllegalStateException("No .onnx file found")
             val tokensFile = File(modelDir, "tokens.txt")
-            val dataDir = File(modelDir, "espeak-ng-data")
+
+            val dataCount = dataDir.listFiles()?.size ?: 0
+            debugInfo = "onnx:${onnxFile.exists()} tok:${tokensFile.exists()} data:$dataCount hi:${hiDict.exists()}"
 
             val vitsConfig = OfflineTtsVitsModelConfig(
                 model = onnxFile.absolutePath,
@@ -52,10 +58,15 @@ object TtsEngineHolder {
         val list = assets.list(path) ?: return
         if (list.isEmpty()) {
             outFile.parentFile?.mkdirs()
-            assets.open(path).use { input ->
-                FileOutputStream(outFile).use { output ->
-                    input.copyTo(output)
+            try {
+                assets.open(path).use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output)
+                    }
                 }
+            } catch (_: Exception) {
+                // Skip empty directories
+                outFile.mkdirs()
             }
         } else {
             outFile.mkdirs()
