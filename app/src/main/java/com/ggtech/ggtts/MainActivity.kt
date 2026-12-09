@@ -14,6 +14,8 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class MainActivity : AppCompatActivity() {
 
@@ -90,14 +92,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playSamples(samples: FloatArray, sampleRate: Int) {
-        audioTrack?.stop()
-        audioTrack?.release()
+        if (samples.isEmpty()) return
+        try {
+            audioTrack?.stop()
+            audioTrack?.release()
+        } catch (_: Exception) {}
+
+        val pcmBytes = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+            for (s in samples) {
+                putShort((s.coerceIn(-1.0f, 1.0f) * 32767f).toInt().toShort())
+            }
+        }.array()
 
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT
-        )
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -107,22 +119,25 @@ class MainActivity : AppCompatActivity() {
             )
             .setAudioFormat(
                 AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(sampleRate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(maxOf(minBuf, samples.size * 4))
-            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(minBuf)
+            .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
-        track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-        track.play()
         audioTrack = track
+        track.play()
+        track.write(pcmBytes, 0, pcmBytes.size)
     }
 
     override fun onDestroy() {
-        audioTrack?.release()
+        try {
+            audioTrack?.stop()
+            audioTrack?.release()
+        } catch (_: Exception) {}
         super.onDestroy()
     }
 }
