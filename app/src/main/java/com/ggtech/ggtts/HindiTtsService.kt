@@ -7,10 +7,6 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeechService
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.concurrent.thread
 
 class HindiTtsService : TextToSpeechService() {
 
@@ -99,59 +95,33 @@ class HindiTtsService : TextToSpeechService() {
             val speed = if (rawRate <= 0) 1.0f else (rawRate / 100f).coerceIn(0.6f, 1.8f)
             val sid = TtsSettings.getSpeakerId(this)
             val numSteps = TtsSettings.getNumSteps(this)
-            val chunks = TtsEngineHolder.splitFastChunks(safeText)
 
-            val queue = ArrayBlockingQueue<FloatArray>(3)
-            val producerDone = AtomicBoolean(false)
-
-            val producer = thread(start = true, name = "GGTTS-Prefetch") {
-                try {
-                    for (chunk in chunks) {
-                        if (isStopped) break
-                        val lang = if (chunk.any { it in '\u0900'..'\u097F' }) "hi" else "en"
-                        val t0 = System.currentTimeMillis()
-                        val (samples, _) = TtsEngineHolder.generateSingleChunk(
-                            context = this,
-                            chunk = chunk,
-                            sid = sid,
-                            numSteps = numSteps,
-                            speed = speed,
-                            lang = lang,
-                            shouldStop = { isStopped }
-                        )
-                        val dt = System.currentTimeMillis() - t0
-                        ServiceTrace.log(this, "SVC chunk len=${chunk.length} ms=$dt samples=${samples.size}")
-                        if (samples.isNotEmpty() && !isStopped) {
-                            while (!isStopped) {
-                                if (queue.offer(samples, 100, TimeUnit.MILLISECONDS)) break
-                            }
-                        }
-                    }
-                } catch (t: Throwable) {
-                    ServiceTrace.log(this, "SVC producer ERR: ${t.message}")
-                } finally {
-                    producerDone.set(true)
-                }
-            }
+            val sentences = safeText
+                .split(Regex("(?<=[।.])\\s+"))
+                .map { it.trim() }
+                .filter { it.any { ch -> ch.isLetterOrDigit() } }
 
             var totalBytes = 0
-            while (!isStopped) {
-                val samples = queue.poll(100, TimeUnit.MILLISECONDS)
-                if (samples != null) {
-                    val written = writeSamples(samples, callback)
-                    if (written < 0) {
-                        isStopped = true
-                        break
-                    }
-                    totalBytes += written
-                } else if (producerDone.get() && queue.isEmpty()) {
-                    break
-                }
+            for (sentence in sentences) {
+                if (isStopped) break
+                val lang = if (sentence.any { it in '\u0900'..'\u097F' }) "hi" else "en"
+                val (samples, _) = TtsEngineHolder.generateSamples(
+                    context = this,
+                    text = sentence,
+                    sid = sid,
+                    numSteps = numSteps,
+                    speed = speed,
+                    lang = lang,
+                    shouldStop = { isStopped }
+                )
+                if (samples.isEmpty() || isStopped) continue
+                val written = writeSamples(samples, callback)
+                if (written < 0) break
+                totalBytes += written
             }
 
-            producer.join(500)
             val doneRes = callback.done()
-            ServiceTrace.log(this, "SVC done=$doneRes bytes=$totalBytes steps=$numSteps chunks=${chunks.size}")
+            ServiceTrace.log(this, "SVC done=$doneRes bytes=$totalBytes steps=$numSteps")
         } catch (t: Throwable) {
             ServiceTrace.log(this, "SVC EXCEPTION: ${t.javaClass.simpleName}: ${t.message}")
             try {
