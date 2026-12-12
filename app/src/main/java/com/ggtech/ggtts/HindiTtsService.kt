@@ -7,6 +7,10 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeechService
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 class HindiTtsService : TextToSpeechService() {
 
@@ -60,14 +64,12 @@ class HindiTtsService : TextToSpeechService() {
             if (!lang.isNullOrBlank()) currentLang = lang
             if (!country.isNullOrBlank()) currentCountry = country
         }
-        ServiceTrace.log(this, "SVC onLoadLanguage($lang-$country) -> $status")
         return status
     }
 
     override fun onGetLanguage(): Array<String> = arrayOf(currentLang, currentCountry, "")
 
     override fun onStop() {
-        ServiceTrace.log(this, "SVC onStop")
         isStopped = true
     }
 
@@ -76,13 +78,8 @@ class HindiTtsService : TextToSpeechService() {
         if (request == null || callback == null) return
 
         val rawText = (request.charSequenceText?.toString() ?: request.text ?: "").trim()
-        val preview = rawText.take(30).replace("\n", " ")
-        ServiceTrace.log(
-            this,
-            "SVC synth len=${rawText.length} lang=${request.language}-${request.country} rate=${request.speechRate} pitch=${request.pitch} txt=\"$preview\""
-        )
-
-        if (rawText.isEmpty()) {
+        val safeText = TtsEngineHolder.cleanTextForTts(rawText)
+        if (safeText.isEmpty()) {
             callback.done()
             return
         }
@@ -93,64 +90,68 @@ class HindiTtsService : TextToSpeechService() {
             val engine = TtsEngineHolder.getInstance(this)
             val sampleRate = engine.sampleRate()
             val startRes = callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1)
-            ServiceTrace.log(this, "SVC start($sampleRate, PCM16, 1) -> $startRes maxBuf=${callback.maxBufferSize}")
-
             if (startRes != TextToSpeech.SUCCESS) {
                 callback.error()
                 return
             }
 
-            val cleanedText = rawText
-                .replace(Regex("[*_`~#|•→←↑↓\\[\\]{}<>=]+"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-                .ifEmpty { rawText }
-
             val rawRate = request.speechRate
             val speed = if (rawRate <= 0) 1.0f else (rawRate / 100f).coerceIn(0.6f, 1.8f)
             val sid = TtsSettings.getSpeakerId(this)
             val numSteps = TtsSettings.getNumSteps(this)
+            val chunks = TtsEngineHolder.splitFastChunks(safeText)
 
-            val sentences = cleanedText
-                .split(Regex("(?<=[।.!?\\n])"))
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
+            val queue = ArrayBlockingQueue<FloatArray>(3)
+            val producerDone = AtomicBoolean(false)
 
-            var totalBytes = 0
-            for (sentence in sentences) {
-                if (isStopped) break
-                val detectedLang = if (sentence.any { it in '\u0900'..'\u097F' }) "hi" else "en"
-                var (samples, _) = TtsEngineHolder.generateSamples(
-                    context = this,
-                    text = sentence,
-                    sid = sid,
-                    numSteps = numSteps,
-                    speed = speed,
-                    lang = detectedLang,
-                    shouldStop = { isStopped }
-                )
-                if (samples.isEmpty() && !isStopped && detectedLang != "hi") {
-                    samples = TtsEngineHolder.generateSamples(
-                        context = this,
-                        text = sentence,
-                        sid = sid,
-                        numSteps = numSteps,
-                        speed = speed,
-                        lang = "hi",
-                        shouldStop = { isStopped }
-                    ).first
+            val producer = thread(start = true, name = "GGTTS-Prefetch") {
+                try {
+                    for (chunk in chunks) {
+                        if (isStopped) break
+                        val lang = if (chunk.any { it in '\u0900'..'\u097F' }) "hi" else "en"
+                        val t0 = System.currentTimeMillis()
+                        val (samples, _) = TtsEngineHolder.generateSingleChunk(
+                            context = this,
+                            chunk = chunk,
+                            sid = sid,
+                            numSteps = numSteps,
+                            speed = speed,
+                            lang = lang,
+                            shouldStop = { isStopped }
+                        )
+                        val dt = System.currentTimeMillis() - t0
+                        ServiceTrace.log(this, "SVC chunk len=${chunk.length} ms=$dt samples=${samples.size}")
+                        if (samples.isNotEmpty() && !isStopped) {
+                            while (!isStopped) {
+                                if (queue.offer(samples, 100, TimeUnit.MILLISECONDS)) break
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    ServiceTrace.log(this, "SVC producer ERR: ${t.message}")
+                } finally {
+                    producerDone.set(true)
                 }
-
-                ServiceTrace.log(this, "SVC gen lang=$detectedLang sid=$sid steps=$numSteps samples=${samples.size}")
-                if (samples.isEmpty() || isStopped) continue
-
-                val written = writeSamples(samples, callback)
-                if (written < 0) break
-                totalBytes += written
             }
 
+            var totalBytes = 0
+            while (!isStopped) {
+                val samples = queue.poll(100, TimeUnit.MILLISECONDS)
+                if (samples != null) {
+                    val written = writeSamples(samples, callback)
+                    if (written < 0) {
+                        isStopped = true
+                        break
+                    }
+                    totalBytes += written
+                } else if (producerDone.get() && queue.isEmpty()) {
+                    break
+                }
+            }
+
+            producer.join(500)
             val doneRes = callback.done()
-            ServiceTrace.log(this, "SVC done=$doneRes bytes=$totalBytes stopped=$isStopped")
+            ServiceTrace.log(this, "SVC done=$doneRes bytes=$totalBytes steps=$numSteps chunks=${chunks.size}")
         } catch (t: Throwable) {
             ServiceTrace.log(this, "SVC EXCEPTION: ${t.javaClass.simpleName}: ${t.message}")
             try {
@@ -168,7 +169,6 @@ class HindiTtsService : TextToSpeechService() {
             val len = minOf(maxBuf, pcmBytes.size - offset)
             val res = callback.audioAvailable(pcmBytes, offset, len)
             if (res != TextToSpeech.SUCCESS) {
-                ServiceTrace.log(this, "SVC audioAvailable ERR=$res at offset=$offset/${pcmBytes.size}")
                 return -1
             }
             offset += len
